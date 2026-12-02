@@ -1,0 +1,81 @@
+keys,ja
+TITLE_TEXT,サイコロゲー
+TITLE_SUBTITLE,— 仮タイトル画面 —
+TITLE_START_BTN,START
+UI_ROLL_BUTTON,ダイスを振る  [Space]
+UI_SHOP_TITLE,SHOP
+UI_OK_BUTTON,OK
+UI_SHOP_MAX_PRICE,MAX
+UI_GAIN_DIE_TEXT,ダイスを一つ獲得
+CALC_DICE_VALUE,ダイス価値
+CALC_SUM,出目の合計({sum})
+CALC_COUNT_BONUS,個数ボーナス
+CALC_ZOROME,ゾロ目！({count})
+CALC_MATCH,一致ボーナス({count})
+CALC_ALL_DIFF,すべて異なる
+SHOP_FAV,6の出る確率 +6% (Lv.{lvl})
+SHOP_SPEED,ロール速度 x1.1 (Lv.{lvl})
+SHOP_MATCH,一致ボーナス倍率 +0.5 (Lv.{lvl})
+SHOP_VALUE_MAX,ダイス価値 $ {cur} (Lv.{lvl})
+SHOP_VALUE_UP,ダイス価値 $ {cur} → $ {next} (Lv.{lvl})
+ZOROME_2,Two of a Kind
+ZOROME_3,Three of a Kind
+ZOROME_4,Four of a Kind
+ZOROME_5,Five of a Kind
+ZOROME_6,Six of a Kind
+ZOROME_FALLBACK,{count} of a Kind
+INTRO_ROLL_1,このゲームは、6つのダイスでゾロ目を目指すゲームです。
+INTRO_ROLL_2,もちろん、どの数字でゾロ目を出しても構いません。
+INTRO_ROLL_3,ですが、私は6が出るようにサポートしようと思います。
+INTRO_ROLL_4,なぜなら、数字は大きいほうが嬉しいので。
+INTRO_END,失敗を恐れるべきではありません。さあ、ダイスを振りましょう。
+CLEAR_MONOLOGUE,"あなたは6つのダイスの目を揃えました。
+
+{min}分、{rolls}回ものロールを繰り返してきました。
+確率を変え、期待を抱き、時には裏切られながら。
+
+最後にダイスを揃えたのは、あなたの努力でしょうか。
+それとも、単なる偶然でしょうか。
+
+その答えを私は知りません。
+
+ただ、6つの目が揃ったサイコロがここにあります。
+
+それが、あなたの成し遂げたことです。"
+NARRATOR_NO_UPGRADE,…これでは、現実でダイスを振っているのと何ら変わりませんよ。
+NARRATOR_ZOROME_6_0,"やはり6は素晴らしいですね。最小の完全数であり、3番目の三角数であり…
+そして、ダイスの目の中で最も大きい。"
+NARRATOR_ZOROME_6_1,良い調子です。着実にゴールに近づいています。
+NARRATOR_ZOROME_6_2,"6が揃いましたか、サポートした甲斐がありますね。さあ、次も6を揃えていきましょう。"
+NARRATOR_ZOROME_OTHER_3,ゾロ目が揃うのなら、私は6以外の数字でも構いませんよ。
+NARRATOR_ZOROME_OTHER_5,…どうやってそれを？
+NARRATOR_ZOROME_OTHER_4,"6以外の目が出る確率は均等になっていますから、それが揃う確率となると…
+とにかく、とても低い確率であることに変わりはないようです。"
+NARRATOR_NEAR_MISS_4_PROB,"全てのダイスの目が揃う確率は、1つを除いた目が揃ったときのそれよりもずっと低いです。
+…あなたが思っているよりも、ずっと。"
+NARRATOR_NEAR_MISS_4_LUCK,"惜しい目が出たからといって、次の出目がどうなるかは全く保証されません。
+…まあとにかく、頑張ってください。"
+NARRATOR_NEAR_MISS_3_CLOSE,あ、惜しい。あのダイスが揃ってさえいれば…。
+NARRATOR_IDLE_EINSTEIN,"「神はサイコロを振らない。」
+これは、かの有名な物理学者が量子力学の確率的解釈に反対する際に残した言葉です。
+しかし、現在ではその解釈は広く受け入れられ、
+大学では、それに基づく理論を学生たちが学んでいるそうです。
+……さあ、我々もサイコロを振りましょう。"
+NARRATOR_IDLE_GAMBLER,"ギャンブラーの誤謬、あるいはモンテカルロの誤謬をご存じですか。
+ある結果が連続した後、次は反対の結果が出やすくなると思い込む誤りのことです。
+1000回連続でゾロ目が揃わなかったからといって、次こそゾロ目が出るとは限りません。
+ゾロ目が出る確率は、変わらずそこにたたずんでいます。"
+NARRATOR_IDLE_ALEA,"「賽は投げられた」。
+かつて古代ローマにおいて、禁を破って進軍する際に生まれたとされる言葉です。
+現代では、「後戻りできない以上、やり抜くしかない」といった意味で用いられます。
+だからといって、このゲームで古代ローマに思いを馳せる必要はありません。
+我々は賽を何度でも投げ直せるので。"
+NARRATOR_IDLE_CALC_5PLUS,"どうしても不安なら、ゾロ目が揃う確率を計算してみては？
+数字は嘘をつきませんから。"
+NARRATOR_SHOP_FAV_FIRST,"6の出る確率を少しだけ上げました。
+計算をすれば、ゾロ目が出やすくなっていることが分かるでしょう。"
+NARRATOR_SHOP_WOOD_DIE,木のダイス…本当に価値が上がっているんでしょうか？
+NARRATOR_SHOP_SPEED_3PLUS,随分と気が急いていますね。転がるダイスの軌道を楽しむ余裕はもうありませんか？
+NARRATOR_SHOP_MATCH_BONUS,線形よりも指数関数の方が強いことは、未就学児でも知っている事実です。
+NARRATOR_SHOP_NO_FAV_2PLUS,"まさか、フェアなダイスのままクリアするつもりですか？
+…私は止めるつもりはありませんが。"
