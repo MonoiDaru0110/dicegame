@@ -24,6 +24,7 @@ var dice_list: Array[Dice3D] = []
 var sim_dice_list: Array[Dice3D] = []
 var dice_count: int = START_DICE_COUNT
 var pending_dice_add: bool = false
+var _saved_clear_dice_transforms: Array[Dictionary] = []
 
 const DICE_VALUES: Array[float] = [0.10, 0.50, 1.00, 5.00, 10.00]
 var points: float = 0.0
@@ -41,6 +42,7 @@ var lv_speed_up: int = 0
 var lv_match_bonus_up: int = 0
 var lv_dice_value_up: int = 0
 var debug_free_shop: bool = false
+var is_debug_enabled: bool = false
 var _debug_force_zorome: bool = false
 
 ## ロール・リプレイ制御
@@ -104,7 +106,18 @@ var _btn_match_bonus_up: Button
 var _btn_dice_value_up: Button
 var _btn_debug_free: Button
 var _btn_debug_clear: Button
+var _btn_debug_title: Button
+var _btn_debug_reset_save: Button
+
+const SAVE_PATH := "user://save_data.json"
+
+const START_CAM_POS := Vector3(0.0, 14.5, 13.15)
+const START_CAM_LOOK := Vector3(0.0, 0.0, 1.15)
+const TITLE_CAM_POS := Vector3(0.0, 7.8, 15.2)
+const TITLE_CAM_LOOK := Vector3(0.0, 1.35, 0.0)
 var _button_theme: Theme
+var _dialogue_theme: Theme
+var _jp_font: Font
 var _narrator_shadow: TextureRect
 var _narrator_vbox: Control
 var _narrator_lines: Array[Label] = []
@@ -166,6 +179,7 @@ var _is_title_transitioning: bool = false
 func _ready() -> void:
 	randomize()
 	GameTexts.init_translations("ja")
+	get_tree().set_auto_accept_quit(false)
 	_game_start_msec = Time.get_ticks_msec()
 	_setup_audio()
 	_setup_environment()
@@ -176,9 +190,213 @@ func _ready() -> void:
 	_setup_chromatic_aberration()
 	if _fade_rect:
 		_fade_rect.color.a = 1.0
-	_start_new_game()
+	if not _load_game():
+		_start_new_game()
 	if _fade_rect:
 		_fade_in_from_black()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST:
+		_save_game()
+		get_tree().quit()
+	elif what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_APPLICATION_FOCUS_OUT:
+		_save_game()
+
+
+func _serialize_dice_list(list: Array[Dice3D]) -> Array:
+	var arr: Array = []
+	for d in list:
+		if not is_instance_valid(d):
+			continue
+		var mesh_b := d._mesh_inst.transform.basis if d._mesh_inst else Basis.IDENTITY
+		var q := (d.global_transform.basis * mesh_b).get_rotation_quaternion()
+		arr.append({
+			"pos": [d.global_position.x, d.global_position.y, d.global_position.z],
+			"quat": [q.x, q.y, q.z, q.w],
+			"tier": d.material_tier,
+		})
+	return arr
+
+
+func _serialize_clear_transforms() -> Array:
+	var arr: Array = []
+	for item in _saved_clear_dice_transforms:
+		var p: Vector3 = item["pos"]
+		var q := (item["basis"] as Basis).get_rotation_quaternion()
+		arr.append({
+			"pos": [p.x, p.y, p.z],
+			"quat": [q.x, q.y, q.z, q.w],
+			"tier": int(item["tier"]),
+		})
+	return arr
+
+
+func _deserialize_clear_transforms(raw: Array) -> Array[Dictionary]:
+	var res: Array[Dictionary] = []
+	for entry in raw:
+		if not (entry is Dictionary):
+			continue
+		var p: Array = entry.get("pos", [0.0, 0.61, 0.0])
+		var q: Array = entry.get("quat", [0.0, 0.0, 0.0, 1.0])
+		if p.size() < 3 or q.size() < 4:
+			continue
+		res.append({
+			"pos": Vector3(float(p[0]), float(p[1]), float(p[2])),
+			"basis": Basis(Quaternion(float(q[0]), float(q[1]), float(q[2]), float(q[3]))),
+			"tier": int(entry.get("tier", 0)),
+		})
+	return res
+
+
+func _apply_saved_dice_transforms(raw: Array) -> void:
+	if raw.size() != dice_list.size():
+		return
+	for i in range(dice_list.size()):
+		var entry = raw[i]
+		if not (entry is Dictionary):
+			continue
+		var p: Array = entry.get("pos", [])
+		var q: Array = entry.get("quat", [])
+		if p.size() < 3 or q.size() < 4:
+			continue
+		var d := dice_list[i]
+		d.set_material_tier(int(entry.get("tier", lv_dice_value_up)))
+		d.global_position = Vector3(float(p[0]), float(p[1]), float(p[2]))
+		d.global_transform.basis = Basis(Quaternion(float(q[0]), float(q[1]), float(q[2]), float(q[3])))
+		if d._mesh_inst:
+			d._mesh_inst.transform.basis = Basis.IDENTITY
+
+
+func _get_save_phase() -> String:
+	if game_state == GameState.GAME_CLEAR or (_title_screen and _title_screen.visible):
+		return "TITLE"
+	if is_intro_mode:
+		return "INTRO"
+	return "PLAYING"
+
+
+func _save_game() -> void:
+	var phase := _get_save_phase()
+	var fc := {}
+	for f in range(1, 7):
+		fc[str(f)] = int(face_counts.get(f, 0))
+	var data := {
+		"version": 1,
+		"phase": phase,
+		"dice_count": dice_count,
+		"pending_dice_add": pending_dice_add,
+		"points": points,
+		"roll_count": roll_count,
+		"zorome_count": zorome_count,
+		"elapsed_sec": maxf(0.0, float(Time.get_ticks_msec() - _game_start_msec) / 1000.0),
+		"lv_fav_up": lv_fav_up,
+		"lv_speed_up": lv_speed_up,
+		"lv_match_bonus_up": lv_match_bonus_up,
+		"lv_dice_value_up": lv_dice_value_up,
+		"debug_free_shop": debug_free_shop,
+		"face_counts": fc,
+		"played_narrator_keys": _played_narrator_keys.keys(),
+		"dice_transforms": _serialize_dice_list(dice_list),
+		"clear_dice_transforms": _serialize_clear_transforms(),
+	}
+	var f := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
+	if f != null:
+		f.store_string(JSON.stringify(data))
+
+
+func _load_game() -> bool:
+	if not FileAccess.file_exists(SAVE_PATH):
+		return false
+	var f := FileAccess.open(SAVE_PATH, FileAccess.READ)
+	if f == null:
+		return false
+	var parsed = JSON.parse_string(f.get_as_text())
+	if not (parsed is Dictionary):
+		return false
+	var data: Dictionary = parsed
+	var phase := String(data.get("phase", "INTRO"))
+
+	if phase == "TITLE":
+		_start_new_game(false, false)
+		game_state = GameState.GAME_CLEAR
+		_saved_clear_dice_transforms = _deserialize_clear_transforms(data.get("clear_dice_transforms", []))
+		_set_title_camera_and_bg(_saved_clear_dice_transforms.size() == TARGET_DICE_COUNT)
+		if _title_screen:
+			_title_screen.modulate.a = 1.0
+			_title_screen.visible = true
+		return true
+
+	if phase == "INTRO":
+		_start_new_game(true, false)
+		roll_count = mini(int(data.get("roll_count", 0)), INTRO_ROLL_LIMIT - 1)
+		var elapsed_sec := float(data.get("elapsed_sec", 0.0))
+		_game_start_msec = Time.get_ticks_msec() - int(elapsed_sec * 1000.0)
+		var fc: Dictionary = data.get("face_counts", {})
+		for k in range(1, 7):
+			face_counts[k] = int(fc.get(str(k), 0))
+		_apply_saved_dice_transforms(data.get("dice_transforms", []))
+		_update_ui()
+		return true
+
+	# PLAYING（通常画面）
+	_start_new_game(false, false)
+	is_intro_mode = false
+	is_transitioning_intro = false
+	game_state = GameState.PLAYING
+	dice_count = clampi(int(data.get("dice_count", START_DICE_COUNT)), START_DICE_COUNT, TARGET_DICE_COUNT)
+	pending_dice_add = bool(data.get("pending_dice_add", false))
+	points = float(data.get("points", 0.0))
+	roll_count = int(data.get("roll_count", 0))
+	zorome_count = int(data.get("zorome_count", 0))
+	var elapsed_sec_p := float(data.get("elapsed_sec", 0.0))
+	_game_start_msec = Time.get_ticks_msec() - int(elapsed_sec_p * 1000.0)
+	lv_fav_up = int(data.get("lv_fav_up", 0))
+	lv_speed_up = int(data.get("lv_speed_up", 0))
+	lv_match_bonus_up = int(data.get("lv_match_bonus_up", 0))
+	lv_dice_value_up = int(data.get("lv_dice_value_up", 0))
+	debug_free_shop = bool(data.get("debug_free_shop", false))
+	_recalc_face_weights()
+	sim_speed_scale = 2.0 * pow(1.1, float(lv_speed_up))
+
+	var fc_p: Dictionary = data.get("face_counts", {})
+	for k in range(1, 7):
+		face_counts[k] = int(fc_p.get(str(k), 0))
+	for n_key in data.get("played_narrator_keys", []):
+		_played_narrator_keys[String(n_key)] = true
+
+	_rebuild_dice()
+	_apply_saved_dice_transforms(data.get("dice_transforms", []))
+
+	if _main_cam:
+		_main_cam.global_position = START_CAM_POS
+		_main_cam.look_at(START_CAM_LOOK, Vector3.UP)
+		_main_cam.global_position.x = 2.2
+	if _btn_roll:
+		_btn_roll.anchor_left = 0.41
+		_btn_roll.anchor_right = 0.41
+		_btn_roll.visible = true
+		_btn_roll.modulate.a = 1.0
+	if _narrator_vbox:
+		_narrator_vbox.anchor_left = 0.41
+		_narrator_vbox.anchor_right = 0.41
+	for p: Control in [_panel_shop, _panel_stage, _panel_pts]:
+		if p:
+			p.visible = true
+			p.modulate.a = 1.0
+	_last_any_narrator_msec = Time.get_ticks_msec()
+	_last_interact_msec = Time.get_ticks_msec()
+	_update_ui()
+	return true
+
+
+func _delete_save_and_reset() -> void:
+	if is_rolling or is_presimulating or is_waiting_settle_delay or is_calculating_score or is_transitioning_intro or _is_title_transitioning:
+		return
+	if FileAccess.file_exists(SAVE_PATH):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(SAVE_PATH))
+	_saved_clear_dice_transforms.clear()
+	_start_new_game(true, true)
 
 
 func _fade_in_from_black() -> void:
@@ -202,7 +420,7 @@ func _setup_audio() -> void:
 
 	_sfx_charge = AudioStreamPlayer.new()
 	_sfx_charge.stream = _create_charge_swell_wav()
-	_sfx_charge.volume_db = -1.5
+	_sfx_charge.volume_db = 2.0
 	add_child(_sfx_charge)
 
 	_sfx_impact = AudioStreamPlayer.new()
@@ -431,24 +649,39 @@ func _create_heavy_tick_wav() -> AudioStreamWAV:
 
 func _create_charge_swell_wav() -> AudioStreamWAV:
 	var rate := 44100
-	var dur := 0.93
+	var dur := 1.45
 	var samples := int(rate * dur)
 	var data := PackedByteArray()
 	data.resize(samples * 2)
-	var phase := 0.0
-	var lp_noise := 0.0
+	var sub_phase := 0.0
+	var lp1 := 0.0
+	var lp2 := 0.0
+	var prev_lp := 0.0
 	for i in range(samples):
 		var t := float(i) / float(rate)
 		var progress := t / dur
-		# 逆再生風の指数的ビルドアップ＋末尾12msのマイクロカット
-		var tail := clampf((dur - t) / 0.012, 0.0, 1.0)
-		var env := pow(progress, 2.5) * tail
-		var freq := lerpf(190.0, 760.0, pow(progress, 1.5))
-		phase += TAU * freq / float(rate)
+		# 序盤からしっかり聴こえ、末尾25msで滑らかに切る
+		var head := clampf(t / 0.045, 0.0, 1.0)
+		var tail := clampf((dur - t) / 0.025, 0.0, 1.0)
+		var env := head * tail * (0.16 + 0.84 * pow(progress, 1.15))
+
+		# 低いサブ圧のうねり（序盤から存在感を出す）
+		var sub_f := lerpf(58.0, 86.0, pow(progress, 1.5))
+		sub_phase += TAU * sub_f / float(rate)
+		var sub := sin(sub_phase) * 0.52
+
+		# 2段ローパスで序盤の音量落ち込みを抑えた「リバースシンバル／空気の吸い込み」
 		var raw_noise := randf_range(-1.0, 1.0)
-		lp_noise = lerpf(lp_noise, raw_noise, 0.07 + 0.24 * progress)
-		var tone := sin(phase) * 0.45 + sin(phase * 1.5) * 0.25
-		var val := (tone + lp_noise * 0.60) * env * 0.92
+		var cutoff := 0.045 + 0.28 * pow(progress, 1.5)
+		lp1 = lerpf(lp1, raw_noise, cutoff)
+		lp2 = lerpf(lp2, lp1, cutoff)
+		var air_whoosh := (lp2 - prev_lp * 0.45) * 1.55
+		prev_lp = lp2
+
+		# 定ピッチの共鳴（中盤〜終盤にかけて厚みを足す）
+		var bloom := (sin(TAU * 174.61 * t) * 0.55 + sin(TAU * 261.63 * t) * 0.45) * pow(progress, 1.6) * 0.22
+
+		var val := (sub + air_whoosh * 0.78 + bloom) * env * 0.96
 		data.encode_s16(i * 2, int(clampf(val, -1.0, 1.0) * 32767.0))
 	var wav := AudioStreamWAV.new()
 	wav.format = AudioStreamWAV.FORMAT_16_BITS
@@ -599,7 +832,7 @@ func _play_dice_bounce(intensity: float) -> void:
 	p.play()
 
 
-func _start_new_game() -> void:
+func _start_new_game(rebuild_dice: bool = true, auto_save: bool = true) -> void:
 	game_state = GameState.PLAYING
 	is_intro_mode = true
 	is_transitioning_intro = false
@@ -622,7 +855,8 @@ func _start_new_game() -> void:
 		face_weights[f] = 100.0
 		face_counts[f] = 0
 
-	_rebuild_dice()
+	if rebuild_dice:
+		_rebuild_dice()
 	if _main_cam:
 		_main_cam.global_position = Vector3(0.0, 14.5, 13.15)
 		_main_cam.look_at(Vector3(0.0, 0.0, 1.15), Vector3.UP)
@@ -631,12 +865,10 @@ func _start_new_game() -> void:
 		_btn_roll.anchor_right = 0.5
 		_btn_roll.visible = true
 		_btn_roll.modulate.a = 1.0
-	if _btn_debug_free:
-		_btn_debug_free.visible = true
-		_btn_debug_free.modulate.a = 1.0
-	if _btn_debug_clear:
-		_btn_debug_clear.visible = true
-		_btn_debug_clear.modulate.a = 1.0
+	for dbg_btn: Control in [_btn_debug_free, _btn_debug_clear, _btn_debug_title, _btn_debug_reset_save]:
+		if dbg_btn:
+			dbg_btn.visible = is_debug_enabled
+			dbg_btn.modulate.a = 1.0
 	if _clear_dialogue_vbox:
 		_clear_dialogue_vbox.visible = false
 		_clear_container(_clear_dialogue_vbox)
@@ -678,6 +910,8 @@ func _start_new_game() -> void:
 	if _lbl_pt_gain:
 		_lbl_pt_gain.visible = false
 	_update_ui()
+	if auto_save:
+		_save_game()
 
 
 func _setup_environment() -> void:
@@ -1025,7 +1259,7 @@ func _roll_all_dice() -> void:
 
 func _process(delta: float) -> void:
 	if _is_zorome_title_animating and _zorome_layer and _zorome_layer.visible:
-		_zorome_wave_time += delta * 3.6
+		_zorome_wave_time += delta * 1.8
 		_zorome_float_time += delta
 		if _zorome_title_root and _zorome_title_root.visible:
 			for i in range(_zorome_title_chars.size()):
@@ -1110,8 +1344,24 @@ func _input(event: InputEvent) -> void:
 			_last_interact_msec = Time.get_ticks_msec()
 
 
+func _sync_debug_buttons_visibility() -> void:
+	var show_dbg := is_debug_enabled and (game_state == GameState.PLAYING) and (not _title_screen or not _title_screen.visible)
+	for btn: Control in [_btn_debug_free, _btn_debug_clear, _btn_debug_title, _btn_debug_reset_save]:
+		if btn:
+			btn.visible = show_dbg
+			if show_dbg:
+				btn.modulate.a = 1.0
+
+
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
+		if event.keycode == KEY_F12 or (event.keycode == KEY_D and event.ctrl_pressed and event.shift_pressed):
+			is_debug_enabled = not is_debug_enabled
+			if not is_debug_enabled and debug_free_shop:
+				debug_free_shop = false
+			_sync_debug_buttons_visibility()
+			_update_ui()
+			return
 		if event.keycode == KEY_SPACE and game_state == GameState.PLAYING:
 			_roll_all_dice()
 
@@ -1132,6 +1382,7 @@ func _on_all_dice_settled() -> void:
 	if is_intro_mode and roll_count < INTRO_ROLL_LIMIT:
 		is_calculating_score = false
 		_update_ui()
+		_save_game()
 		return
 
 	var was_intro_final := is_intro_mode and (roll_count >= INTRO_ROLL_LIMIT)
@@ -1264,6 +1515,7 @@ func _on_all_dice_settled() -> void:
 
 	is_calculating_score = false
 	_update_ui()
+	_save_game()
 
 
 func _get_mini_dice_texture(face: int) -> ImageTexture:
@@ -1695,6 +1947,7 @@ void fragment() {
 
 	# 2c. クリア時専用セリフ表示（6つのダイスのすぐ下から下方向へ順に出現）
 	_clear_dialogue_vbox = VBoxContainer.new()
+	_clear_dialogue_vbox.theme = _get_dialogue_theme()
 	_clear_dialogue_vbox.anchor_left = 0.5
 	_clear_dialogue_vbox.anchor_right = 0.5
 	_clear_dialogue_vbox.anchor_top = 0.52
@@ -1722,49 +1975,78 @@ func _setup_title_and_fade() -> void:
 	add_child(_title_layer)
 
 	_title_screen = ColorRect.new()
-	_title_screen.color = Color(0.035, 0.04, 0.055, 1.0)
+	_title_screen.color = Color(0.0, 0.0, 0.0, 0.0)
 	_title_screen.anchor_right = 1.0
 	_title_screen.anchor_bottom = 1.0
 	_title_screen.visible = false
 	_title_layer.add_child(_title_screen)
 
-	var vbox := VBoxContainer.new()
-	vbox.anchor_left = 0.5
-	vbox.anchor_right = 0.5
-	vbox.anchor_top = 0.5
-	vbox.anchor_bottom = 0.5
-	vbox.grow_horizontal = Control.GROW_DIRECTION_BOTH
-	vbox.grow_vertical = Control.GROW_DIRECTION_BOTH
-	vbox.alignment = BoxContainer.ALIGNMENT_CENTER
-	vbox.add_theme_constant_override("separation", 14)
-	_title_screen.add_child(vbox)
+	var title_box := VBoxContainer.new()
+	title_box.anchor_left = 0.5
+	title_box.anchor_right = 0.5
+	title_box.anchor_top = 0.065
+	title_box.anchor_bottom = 0.065
+	title_box.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	title_box.grow_vertical = Control.GROW_DIRECTION_END
+	title_box.alignment = BoxContainer.ALIGNMENT_CENTER
+	title_box.add_theme_constant_override("separation", 12)
+	title_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_title_screen.add_child(title_box)
+
+	var sys_font := SystemFont.new()
+	sys_font.font_names = PackedStringArray(["Georgia", "Times New Roman", "Yu Mincho", "Noto Serif"])
+	var title_font := FontVariation.new()
+	title_font.base_font = sys_font
+	title_font.spacing_glyph = 10
 
 	var title_lbl := Label.new()
 	title_lbl.text = GameTexts.t("TITLE_TEXT")
 	title_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title_lbl.add_theme_font_size_override("font_size", 56)
-	title_lbl.add_theme_color_override("font_color", Color(0.97, 0.96, 0.93))
-	vbox.add_child(title_lbl)
+	title_lbl.add_theme_font_override("font", title_font)
+	title_lbl.add_theme_font_size_override("font_size", 104)
+	title_lbl.add_theme_color_override("font_color", Color(0.96, 0.94, 0.89))
+	title_lbl.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.55))
+	title_lbl.add_theme_constant_override("shadow_offset_x", 0)
+	title_lbl.add_theme_constant_override("shadow_offset_y", 4)
+	title_box.add_child(title_lbl)
 
-	var sub_lbl := Label.new()
-	sub_lbl.text = GameTexts.t("TITLE_SUBTITLE")
-	sub_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	sub_lbl.add_theme_font_size_override("font_size", 22)
-	sub_lbl.add_theme_color_override("font_color", Color(0.68, 0.72, 0.78))
-	vbox.add_child(sub_lbl)
+	# タイトル下の控えめな装飾ライン＋サイコロの「6」アイコン
+	var deco_row := HBoxContainer.new()
+	deco_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	deco_row.add_theme_constant_override("separation", 18)
+	deco_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	title_box.add_child(deco_row)
 
-	var sp := Control.new()
-	sp.custom_minimum_size = Vector2(0, 32)
-	vbox.add_child(sp)
+	for _side in range(2):
+		if _side == 1:
+			var pip_icon := TextureRect.new()
+			pip_icon.texture = _get_mini_dice_texture(TARGET_FACE)
+			pip_icon.custom_minimum_size = Vector2(22, 22)
+			pip_icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+			pip_icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+			pip_icon.modulate = Color(0.96, 0.94, 0.89, 0.72)
+			pip_icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			deco_row.add_child(pip_icon)
+		var line_rect := ColorRect.new()
+		line_rect.custom_minimum_size = Vector2(180, 1)
+		line_rect.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		line_rect.color = Color(0.96, 0.94, 0.89, 0.35)
+		line_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		deco_row.add_child(line_rect)
 
 	var start_btn := Button.new()
 	start_btn.text = GameTexts.t("TITLE_START_BTN")
-	start_btn.custom_minimum_size = Vector2(220, 56)
-	start_btn.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	start_btn.add_theme_font_size_override("font_size", 24)
+	start_btn.anchor_left = 0.5
+	start_btn.anchor_right = 0.5
+	start_btn.anchor_top = 0.83
+	start_btn.anchor_bottom = 0.83
+	start_btn.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	start_btn.grow_vertical = Control.GROW_DIRECTION_BOTH
+	start_btn.custom_minimum_size = Vector2(260, 56)
+	start_btn.add_theme_font_size_override("font_size", 22)
 	start_btn.theme = _get_button_theme()
 	start_btn.pressed.connect(_on_title_start_pressed)
-	vbox.add_child(start_btn)
+	_title_screen.add_child(start_btn)
 
 	_fade_rect = ColorRect.new()
 	_fade_rect.color = Color(0.0, 0.0, 0.0, 0.0)
@@ -1772,6 +2054,63 @@ func _setup_title_and_fade() -> void:
 	_fade_rect.anchor_bottom = 1.0
 	_fade_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_title_layer.add_child(_fade_rect)
+
+
+func _set_title_camera_and_bg(use_clear_layout: bool = true) -> void:
+	dice_count = TARGET_DICE_COUNT
+	_rebuild_dice()
+
+	var rest_y := Dice3D.DICE_SIZE * 0.5
+	if use_clear_layout and _saved_clear_dice_transforms.size() == TARGET_DICE_COUNT:
+		for i in range(dice_list.size()):
+			var info: Dictionary = _saved_clear_dice_transforms[i]
+			var d := dice_list[i]
+			d.set_material_tier(int(info["tier"]))
+			d.global_position = info["pos"]
+			d.global_transform.basis = info["basis"]
+			if d._mesh_inst:
+				d._mesh_inst.transform.basis = Basis.IDENTITY
+	else:
+		var placed_pos: Array[Vector3] = []
+		var face_six_up := Basis(Vector3.RIGHT, PI)
+		for i in range(dice_list.size()):
+			var pos := _get_grid_spawn_pos(i, TARGET_DICE_COUNT, rest_y)
+			for _attempt in range(50):
+				var cand := Vector3(randf_range(-3.6, 3.6), rest_y, randf_range(-3.6, 3.6))
+				var ok := true
+				for prev in placed_pos:
+					if cand.distance_to(prev) < 1.80:
+						ok = false
+						break
+				if ok:
+					pos = cand
+					break
+			placed_pos.append(pos)
+			var d := dice_list[i]
+			d.set_material_tier(0)
+			d.global_position = pos
+			d.global_transform.basis = Basis(Vector3.UP, randf_range(0.0, TAU)) * face_six_up
+			if d._mesh_inst:
+				d._mesh_inst.transform.basis = Basis.IDENTITY
+
+	if _main_cam:
+		_main_cam.global_position = TITLE_CAM_POS
+		_main_cam.look_at(TITLE_CAM_LOOK, Vector3.UP)
+	for p: Control in [_panel_shop, _panel_stage, _panel_pts, _panel_score, _lbl_pt_gain, _btn_roll, _btn_debug_free, _btn_debug_clear, _btn_debug_title, _btn_debug_reset_save, _narrator_vbox, _narrator_shadow]:
+		if p:
+			p.visible = false
+
+
+func _debug_go_to_title() -> void:
+	if is_rolling or is_presimulating or is_waiting_settle_delay or is_calculating_score or is_transitioning_intro or _is_title_transitioning:
+		return
+	game_state = GameState.GAME_CLEAR
+	_hide_narrator_line()
+	_set_title_camera_and_bg(false)
+	_title_screen.modulate.a = 1.0
+	_title_screen.visible = true
+	_save_game()
+	_save_game()
 
 
 func _transition_to_title_screen() -> void:
@@ -1805,7 +2144,11 @@ func _transition_to_title_screen() -> void:
 	if _zorome_layer:
 		_zorome_layer.visible = false
 
+	# 3D背景をタイトル用の水平寄りの目線・クリア時6個ゾロ目配置にする
+	_set_title_camera_and_bg(true)
+
 	_title_screen.visible = true
+	_save_game()
 	await get_tree().create_timer(0.5).timeout
 
 	var tw_in := create_tween()
@@ -1818,20 +2161,212 @@ func _on_title_start_pressed() -> void:
 	if _is_title_transitioning:
 		return
 	_is_title_transitioning = true
-	_fade_rect.mouse_filter = Control.MOUSE_FILTER_STOP
+	_title_screen.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	for c in _title_screen.get_children():
+		if c is Button:
+			c.disabled = true
 
-	var tw_out := create_tween()
-	tw_out.tween_property(_fade_rect, "color:a", 1.0, 0.55).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
-	await tw_out.finished
+	# 1. タイトルUIをフェードアウトさせつつ、残る2つは実物理シミュレーションで通常のロールと同様に転がし、
+	#    残り4つはエリア外へ飛んでゆっくり自由落下して消える
+	var sorted_idx: Array[int] = []
+	for i in range(dice_list.size()):
+		sorted_idx.append(i)
+	sorted_idx.sort_custom(func(a: int, b: int) -> bool:
+		return dice_list[a].global_position.length_squared() < dice_list[b].global_position.length_squared()
+	)
 
+	var keep_set := {}
+	var kept_visuals: Array[Dice3D] = []
+	for k in range(mini(START_DICE_COUNT, sorted_idx.size())):
+		var idx := sorted_idx[k]
+		keep_set[idx] = true
+		kept_visuals.append(dice_list[idx])
+
+	# 残る2つのダイスをその場の位置・姿勢から実物理シミュレーションで弾き飛ばす
+	var prev_max_steps := Engine.max_physics_steps_per_frame
+	var prev_ticks := Engine.physics_ticks_per_second
+	const TITLE_PRESIM_MULT := 40
+	Engine.physics_ticks_per_second = prev_ticks * TITLE_PRESIM_MULT
+	Engine.max_physics_steps_per_frame = 400
+	Engine.time_scale = float(TITLE_PRESIM_MULT)
+
+	# 使わない4つの物理用ダイスを退避・停止させて、残る2つと衝突しないようにする
+	for k in range(kept_visuals.size(), sim_dice_list.size()):
+		var unused_sd := sim_dice_list[k]
+		if is_instance_valid(unused_sd):
+			unused_sd.freeze = true
+			unused_sd.collision_layer = 0
+			unused_sd.collision_mask = 0
+			unused_sd.global_position = Vector3(0.0, -100.0, 0.0)
+
+	var sim_kept: Array[Dice3D] = []
+	for k in range(kept_visuals.size()):
+		sim_kept.append(sim_dice_list[k])
+
+	for _sim_attempt in range(6):
+		for k in range(kept_visuals.size()):
+			var kd := kept_visuals[k]
+			var sd := sim_kept[k]
+			var throw_vel := Vector3(
+				randf_range(-2.2, 2.2),
+				randf_range(10.5, 12.8),
+				randf_range(-2.2, 2.2)
+			)
+			var ang_vel := Vector3(
+				randf_range(-16.0, 16.0),
+				randf_range(-16.0, 16.0),
+				randf_range(-16.0, 16.0)
+			)
+			sd.start_presimulation(kd.global_position + Vector3(0.0, 0.02, 0.0), throw_vel, ang_vel, bounce_value, kd.global_transform.basis, true)
+
+		var safety_frames := 0
+		while safety_frames < 480:
+			await get_tree().physics_frame
+			safety_frames += 1
+			var all_settled := true
+			for sd in sim_kept:
+				if not sd.is_settled:
+					all_settled = false
+					break
+			if all_settled:
+				break
+
+		if sim_kept.size() < 2 or sim_kept[0].get_top_face() != sim_kept[1].get_top_face():
+			break
+
+	Engine.physics_ticks_per_second = prev_ticks
+	Engine.time_scale = 1.0
+	Engine.max_physics_steps_per_frame = prev_max_steps
+
+	var keep_max_frames := 0
+	for k in range(kept_visuals.size()):
+		var kd := kept_visuals[k]
+		var sd := sim_kept[k]
+		kd.recorded_transforms = sd.recorded_transforms.duplicate()
+		kd.recorded_impacts = sd.recorded_impacts.duplicate()
+		if kd._mesh_inst:
+			kd._mesh_inst.transform.basis = Basis.IDENTITY
+		keep_max_frames = maxi(keep_max_frames, kd.recorded_transforms.size())
+
+	# 消える4つのダイスの放物線・自由落下パラメータ（通常ロールに合うようゆったりした速度）
+	var fly_items: Array[Dictionary] = []
+	for i in range(dice_list.size()):
+		if keep_set.has(i):
+			continue
+		var d := dice_list[i]
+		var out_dir := Vector3(d.global_position.x, 0.0, d.global_position.z)
+		if out_dir.length_squared() < 0.05:
+			out_dir = Vector3(1.0 if (i % 2 == 0) else -1.0, 0.0, randf_range(-0.7, 0.7))
+		out_dir = out_dir.normalized().rotated(Vector3.UP, randf_range(-0.35, 0.35))
+		var spin_axis := Vector3(-out_dir.z, randf_range(-0.35, 0.35), out_dir.x).normalized()
+		fly_items.append({
+			"node": d,
+			"start_pos": d.global_position,
+			"start_basis": d.global_transform.basis,
+			"horiz_vel": out_dir * randf_range(6.8, 9.2),
+			"vy": randf_range(13.5, 16.5),
+			"axis": spin_axis,
+			"spin_speed": randf_range(6.5, 9.5),
+		})
+
+	var replay_spd := 1.45
+	var keep_dur := float(maxi(1, keep_max_frames - 1)) / (60.0 * replay_spd)
+	var fly_dur := 2.35
+	var total_dur := maxf(keep_dur, fly_dur)
+	var gravity := 16.0
+	var sfx_state := {"last_frame": -1}
+	_play_dice_bounce(0.75)
+
+	# 2. ロール演出と画面遷移（タイトルフェードアウト・カメラ上昇・「ダイスを振る」フェードイン）を同時に実行
+	if _btn_roll:
+		_btn_roll.anchor_left = 0.5
+		_btn_roll.anchor_right = 0.5
+		_btn_roll.visible = true
+		_btn_roll.modulate.a = 0.0
+		_btn_roll.disabled = true
+	for dbg_btn: Control in [_btn_debug_free, _btn_debug_clear, _btn_debug_title, _btn_debug_reset_save]:
+		if dbg_btn:
+			dbg_btn.visible = is_debug_enabled
+			dbg_btn.modulate.a = 0.0
+
+	var tw_all := create_tween()
+	tw_all.set_parallel(true)
+	tw_all.tween_property(_title_screen, "modulate:a", 0.0, 0.55).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	if _main_cam:
+		tw_all.tween_method(func(t: float):
+			_main_cam.global_position = TITLE_CAM_POS.lerp(START_CAM_POS, t)
+			_main_cam.look_at(TITLE_CAM_LOOK.lerp(START_CAM_LOOK, t), Vector3.UP)
+		, 0.0, 1.0, 1.55).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
+	for btn: Control in [_btn_roll, _btn_debug_free, _btn_debug_clear, _btn_debug_title, _btn_debug_reset_save]:
+		if btn and btn.visible:
+			tw_all.tween_property(btn, "modulate:a", 1.0, 0.70).set_delay(0.55).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+
+	tw_all.tween_method(func(elapsed: float):
+		# 残る2つ：実物理リプレイを通常より少しゆっくり再生（バウンド音も物理衝突と同期）
+		var f_float := elapsed * 60.0 * replay_spd
+		var idx := mini(int(f_float), maxi(0, keep_max_frames - 1))
+		var next_idx := mini(idx + 1, maxi(0, keep_max_frames - 1))
+		var alpha := clampf(f_float - float(idx), 0.0, 1.0)
+		var prev_f: int = int(sfx_state["last_frame"])
+		if idx > prev_f:
+			for f_step in range(prev_f + 1, idx + 1):
+				for kd in kept_visuals:
+					if f_step < kd.recorded_impacts.size() and kd.recorded_impacts[f_step] > 0.0:
+						_play_dice_bounce(kd.recorded_impacts[f_step])
+			sfx_state["last_frame"] = idx
+		for kd in kept_visuals:
+			if not is_instance_valid(kd) or kd.recorded_transforms.is_empty():
+				continue
+			var i0 := mini(idx, kd.recorded_transforms.size() - 1)
+			var i1 := mini(next_idx, kd.recorded_transforms.size() - 1)
+			kd.global_transform = kd.recorded_transforms[i0].interpolate_with(kd.recorded_transforms[i1], alpha)
+
+		# 消える4つ：エリア外へ飛んで重力で自由落下して画面外へ消える
+		for item in fly_items:
+			var d: Dice3D = item["node"]
+			if not is_instance_valid(d):
+				continue
+			var sp: Vector3 = item["start_pos"]
+			var hv: Vector3 = item["horiz_vel"]
+			var vy: float = float(item["vy"])
+			var y_pos := sp.y + vy * elapsed - 0.5 * gravity * elapsed * elapsed
+			d.global_position = Vector3(sp.x + hv.x * elapsed, y_pos, sp.z + hv.z * elapsed)
+			var axis: Vector3 = item["axis"]
+			var sb: Basis = item["start_basis"]
+			d.global_transform.basis = Basis(axis, float(item["spin_speed"]) * elapsed) * sb
+	, 0.0, total_dur, total_dur).set_trans(Tween.TRANS_LINEAR)
+	await tw_all.finished
+
+	# 3. 残った2つのダイスだけを引き継ぎ、初期ゲーム状態へリセット
+	var kept_dice: Array[Dice3D] = []
+	for i in range(dice_list.size()):
+		var d := dice_list[i]
+		if keep_set.has(i):
+			d.set_material_tier(0)
+			kept_dice.append(d)
+		elif is_instance_valid(d):
+			d.queue_free()
+	dice_list = kept_dice
+
+	for sd in sim_dice_list:
+		if is_instance_valid(sd):
+			sd.queue_free()
+	sim_dice_list.clear()
+	for _i in range(START_DICE_COUNT):
+		var sd := Dice3D.new()
+		sd.is_physics_only = true
+		add_child(sd)
+		sim_dice_list.append(sd)
+
+	_start_new_game(false)
 	_title_screen.visible = false
-	_start_new_game()
-
-	var tw_in := create_tween()
-	tw_in.tween_property(_fade_rect, "color:a", 0.0, 0.65).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-	await tw_in.finished
-	_fade_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_title_screen.modulate.a = 1.0
+	_title_screen.mouse_filter = Control.MOUSE_FILTER_STOP
+	for c in _title_screen.get_children():
+		if c is Button:
+			c.disabled = false
 	_is_title_transitioning = false
+	_update_ui()
 
 
 func _setup_chromatic_aberration() -> void:
@@ -1918,6 +2453,11 @@ func _build_zorome_title_3d(title_text: String) -> void:
 	var kerning := 0.045
 	var space_w := 0.34
 
+	var title_font := FontVariation.new()
+	var sys_font := SystemFont.new()
+	sys_font.font_names = PackedStringArray(["Georgia", "Times New Roman", "Yu Mincho", "Noto Serif"])
+	title_font.base_font = sys_font
+
 	for i in range(title_text.length()):
 		var ch := title_text.substr(i, 1)
 		if ch == " ":
@@ -1925,6 +2465,7 @@ func _build_zorome_title_3d(title_text: String) -> void:
 			total_w += space_w
 		else:
 			var tm := TextMesh.new()
+			tm.font = title_font
 			tm.text = ch
 			tm.font_size = 128
 			tm.pixel_size = 0.0085
@@ -2021,16 +2562,22 @@ func _play_zorome_showcase(dice_val: float, role_name: String, role_mult: float,
 
 	# 1. 背景グレーアウト＋ダイスがぞろ目の目を正面に向けつつ前方へ移動（集約音）
 	if _sfx_charge:
+		_sfx_charge.volume_db = 2.0
+		_sfx_charge.pitch_scale = 1.0
 		_sfx_charge.play()
 	var tw_move := create_tween()
 	tw_move.set_parallel(true)
-	tw_move.tween_property(_zorome_dim, "color:a", 0.84, 0.75)
+	tw_move.tween_property(_zorome_dim, "color:a", 0.84, 1.10)
 	tw_move.tween_method(func(t: float):
 		for i in range(z_dice.size()):
 			z_dice[i].global_position = start_positions[i].lerp(end_positions[i], t)
 			z_dice[i].global_transform.basis = Basis(start_quats[i].slerp(end_quat, t))
-	, 0.0, 1.0, 0.95).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	, 0.0, 1.0, 1.40).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 	await tw_move.finished
+	if _sfx_charge and _sfx_charge.playing:
+		_sfx_charge.stop()
+	# フラッシュ＆インパクト直前の一瞬の静寂（溜め → 無音 → 爆発）
+	await get_tree().create_timer(0.14).timeout
 
 	# 2. 移動しきったら：3D立体 N of a Kind 表示＋画面発光＋強めの振動＋破片飛散＋光サークル＋重厚インパクト音
 	_build_zorome_title_3d(_get_zorome_name(count))
@@ -2136,12 +2683,19 @@ func _play_zorome_showcase(dice_val: float, role_name: String, role_mult: float,
 		_zorome_gain_ring.scale = Vector3(2.4, 2.4, 2.4)
 		_zorome_gain_ring_mat.albedo_color.a = 0.0
 		if _sfx_charge:
+			_sfx_charge.volume_db = -26.0
+			_sfx_charge.pitch_scale = 1.25
 			_sfx_charge.play()
 		var tw_charge := create_tween()
 		tw_charge.set_parallel(true)
-		tw_charge.tween_property(_zorome_gain_ring, "scale", Vector3(0.22, 0.22, 0.22), 0.90).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
-		tw_charge.tween_property(_zorome_gain_ring_mat, "albedo_color:a", 0.95, 0.85).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+		if _sfx_charge:
+			tw_charge.tween_property(_sfx_charge, "volume_db", -4.5, 1.15).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
+		tw_charge.tween_property(_zorome_gain_ring, "scale", Vector3(0.22, 0.22, 0.22), 1.15).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
+		tw_charge.tween_property(_zorome_gain_ring_mat, "albedo_color:a", 0.95, 1.10).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
 		await tw_charge.finished
+		if _sfx_charge:
+			_sfx_charge.pitch_scale = 1.0
+			_sfx_charge.volume_db = 2.0
 
 		# 光の爆発＋効果音＋現在のダイス価値に応じた3Dダイス出現
 		if _sfx_impact:
@@ -2204,7 +2758,7 @@ func _play_clear_showcase(face_val: int) -> void:
 		)
 	var tw_slide := create_tween()
 	tw_slide.set_parallel(true)
-	for p: Control in [_panel_shop, _panel_stage, _panel_pts, _btn_debug_free, _btn_debug_clear]:
+	for p: Control in [_panel_shop, _panel_stage, _panel_pts, _btn_debug_free, _btn_debug_clear, _btn_debug_title, _btn_debug_reset_save]:
 		if p and p.visible:
 			tw_slide.tween_property(p, "modulate:a", 0.0, 0.70).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 	if _main_cam:
@@ -2215,7 +2769,7 @@ func _play_clear_showcase(face_val: int) -> void:
 		tw_slide.tween_property(_btn_roll, "modulate:a", 0.0, 0.45).set_delay(0.55).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
 	await tw_slide.finished
 
-	for p: Control in [_panel_shop, _panel_stage, _panel_pts, _btn_debug_free, _btn_debug_clear, _btn_roll]:
+	for p: Control in [_panel_shop, _panel_stage, _panel_pts, _btn_debug_free, _btn_debug_clear, _btn_debug_title, _btn_debug_reset_save, _btn_roll]:
 		if p:
 			p.visible = false
 
@@ -2239,6 +2793,16 @@ func _play_clear_showcase(face_val: int) -> void:
 
 	for child in _zorome_dice_root.get_children():
 		child.queue_free()
+
+	_saved_clear_dice_transforms.clear()
+	for src in dice_list:
+		var mesh_b := src._mesh_inst.transform.basis if src._mesh_inst else Basis.IDENTITY
+		_saved_clear_dice_transforms.append({
+			"pos": src.global_position,
+			"basis": src.global_transform.basis * mesh_b,
+			"tier": lv_dice_value_up,
+		})
+	_save_game()
 
 	var sorted_src: Array[Dice3D] = dice_list.duplicate()
 	sorted_src.sort_custom(func(a: Dice3D, b: Dice3D) -> bool:
@@ -2311,13 +2875,18 @@ func _play_clear_showcase(face_val: int) -> void:
 	await get_tree().create_timer(0.35).timeout
 	_zorome_flash.color.a = 0.0
 	if _sfx_charge:
-		_sfx_charge.pitch_scale = 0.50
+		_sfx_charge.volume_db = 2.0
+		_sfx_charge.pitch_scale = 0.65
 		_sfx_charge.play()
 	var tw_gather := create_tween()
-	tw_gather.tween_property(_zorome_flash, "color:a", 0.38, 1.82).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
+	tw_gather.tween_property(_zorome_flash, "color:a", 1.0, 2.20).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
 	await tw_gather.finished
 	if _sfx_charge:
+		if _sfx_charge.playing:
+			_sfx_charge.stop()
 		_sfx_charge.pitch_scale = 1.0
+	# フラッシュ＆インパクト直前の一瞬の静寂（溜め → 一瞬の白光・無音 → 爆発）
+	await get_tree().create_timer(0.06).timeout
 
 	_build_zorome_title_3d(_get_zorome_name(TARGET_DICE_COUNT))
 	_zorome_title_root.scale = Vector3(1.65, 1.65, 1.65)
@@ -2349,8 +2918,8 @@ func _play_clear_showcase(face_val: int) -> void:
 	tw_fx.tween_property(_zorome_title_root, "scale", Vector3(1.08, 1.08, 1.08), 0.28).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 	tw_fx.tween_property(_zorome_ring, "scale", Vector3(11.5, 11.5, 11.5), 0.68).set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
 	tw_fx.tween_property(_zorome_ring_mat, "albedo_color:a", 0.0, 0.68).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-	_zorome_flash.color.a = 0.82
-	tw_fx.tween_property(_zorome_flash, "color:a", 0.0, 0.52).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	_zorome_flash.color.a = 1.0
+	tw_fx.tween_property(_zorome_flash, "color:a", 0.0, 0.45).set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
 	tw_fx.tween_method(func(progress: float):
 		var amp := 46.0 * pow(1.0 - progress, 1.35)
 		_zorome_layer.offset = Vector2(randf_range(-amp, amp), randf_range(-amp, amp))
@@ -2512,6 +3081,7 @@ func _on_buy_fav_up() -> void:
 		lv_fav_up += 1
 		_recalc_face_weights()
 		_update_ui()
+		_save_game()
 		_on_shop_purchased_narrator("fav")
 
 
@@ -2522,6 +3092,7 @@ func _on_buy_speed_up() -> void:
 		lv_speed_up += 1
 		sim_speed_scale = 2.0 * pow(1.1, float(lv_speed_up))
 		_update_ui()
+		_save_game()
 		_on_shop_purchased_narrator("speed")
 
 
@@ -2531,6 +3102,7 @@ func _on_buy_match_bonus_up() -> void:
 		points = maxf(0.0, snappedf(points - cost, 0.01))
 		lv_match_bonus_up += 1
 		_update_ui()
+		_save_game()
 		_on_shop_purchased_narrator("match")
 
 
@@ -2545,6 +3117,7 @@ func _on_buy_dice_value_up() -> void:
 			if is_instance_valid(d):
 				d.set_material_tier(lv_dice_value_up)
 		_update_ui()
+		_save_game()
 		_on_shop_purchased_narrator("value")
 
 
@@ -2752,6 +3325,7 @@ func _setup_ui() -> void:
 
 	# 4.5. 語り掛けセリフ表示（最大2行・下から出現して上へ滑らかに押し出し、遷移後は0.41へ移動）
 	_narrator_vbox = Control.new()
+	_narrator_vbox.theme = _get_dialogue_theme()
 	_narrator_vbox.clip_contents = false
 	_narrator_vbox.anchor_left = 0.5
 	_narrator_vbox.anchor_right = 0.5
@@ -2766,6 +3340,38 @@ func _setup_ui() -> void:
 	canvas.add_child(_narrator_vbox)
 
 	# 5. 左下：テスト用デバッグボタン
+	_btn_debug_reset_save = Button.new()
+	_btn_debug_reset_save.text = "DEBUG: セーブ削除"
+	_btn_debug_reset_save.anchor_left = 0.0
+	_btn_debug_reset_save.anchor_top = 1.0
+	_btn_debug_reset_save.anchor_right = 0.0
+	_btn_debug_reset_save.anchor_bottom = 1.0
+	_btn_debug_reset_save.offset_left = 24
+	_btn_debug_reset_save.offset_top = -248
+	_btn_debug_reset_save.offset_right = 224
+	_btn_debug_reset_save.offset_bottom = -198
+	_btn_debug_reset_save.add_theme_font_size_override("font_size", 15)
+	_btn_debug_reset_save.theme = _get_button_theme()
+	_btn_debug_reset_save.visible = false
+	_btn_debug_reset_save.pressed.connect(_delete_save_and_reset)
+	canvas.add_child(_btn_debug_reset_save)
+
+	_btn_debug_title = Button.new()
+	_btn_debug_title.text = "DEBUG: タイトルへ"
+	_btn_debug_title.anchor_left = 0.0
+	_btn_debug_title.anchor_top = 1.0
+	_btn_debug_title.anchor_right = 0.0
+	_btn_debug_title.anchor_bottom = 1.0
+	_btn_debug_title.offset_left = 24
+	_btn_debug_title.offset_top = -190
+	_btn_debug_title.offset_right = 224
+	_btn_debug_title.offset_bottom = -140
+	_btn_debug_title.add_theme_font_size_override("font_size", 15)
+	_btn_debug_title.theme = _get_button_theme()
+	_btn_debug_title.visible = false
+	_btn_debug_title.pressed.connect(_debug_go_to_title)
+	canvas.add_child(_btn_debug_title)
+
 	_btn_debug_clear = Button.new()
 	_btn_debug_clear.text = "DEBUG: 6個ゾロ目"
 	_btn_debug_clear.anchor_left = 0.0
@@ -2778,6 +3384,7 @@ func _setup_ui() -> void:
 	_btn_debug_clear.offset_bottom = -82
 	_btn_debug_clear.add_theme_font_size_override("font_size", 15)
 	_btn_debug_clear.theme = _get_button_theme()
+	_btn_debug_clear.visible = false
 	_btn_debug_clear.pressed.connect(_debug_trigger_six_zorome)
 	canvas.add_child(_btn_debug_clear)
 
@@ -2793,6 +3400,7 @@ func _setup_ui() -> void:
 	_btn_debug_free.offset_bottom = -24
 	_btn_debug_free.add_theme_font_size_override("font_size", 15)
 	_btn_debug_free.theme = _get_button_theme()
+	_btn_debug_free.visible = false
 	_btn_debug_free.pressed.connect(func():
 		debug_free_shop = not debug_free_shop
 		_update_ui()
@@ -2878,10 +3486,53 @@ func _make_flat_style(bg: Color, border: Color, border_w: int = 2, radius: int =
 	return sb
 
 
+func _get_jp_font() -> Font:
+	if _jp_font != null:
+		return _jp_font
+	var dir := DirAccess.open("res://fonts")
+	if dir != null:
+		dir.list_dir_begin()
+		var fname := dir.get_next()
+		while fname != "":
+			if not dir.current_is_dir():
+				var low := fname.to_lower()
+				if low.ends_with(".ttf") or low.ends_with(".otf") or low.ends_with(".ttc"):
+					var path := "res://fonts/" + fname
+					var loaded := ResourceLoader.load(path)
+					if loaded == null:
+						var ff := FontFile.new()
+						if ff.load_dynamic_font(path) == OK:
+							loaded = ff
+					if loaded is Font:
+						var fv_file := FontVariation.new()
+						fv_file.base_font = loaded
+						fv_file.spacing_glyph = 1
+						_jp_font = fv_file
+						return _jp_font
+			fname = dir.get_next()
+	var sys := SystemFont.new()
+	sys.font_names = PackedStringArray(["Cinecaption", "しねきゃぷしょん", "BIZ UDMincho", "Yu Mincho", "Noto Serif JP", "UD Digi Kyokasho N-R"])
+	var fv := FontVariation.new()
+	fv.base_font = sys
+	fv.spacing_glyph = 1
+	_jp_font = fv
+	return _jp_font
+
+
+func _get_dialogue_theme() -> Theme:
+	if _dialogue_theme != null:
+		return _dialogue_theme
+	var t := Theme.new()
+	t.default_font = _get_jp_font()
+	_dialogue_theme = t
+	return _dialogue_theme
+
+
 func _get_button_theme() -> Theme:
 	if _button_theme != null:
 		return _button_theme
 	var t := Theme.new()
+	t.default_font = ThemeDB.fallback_font
 	t.set_stylebox("normal", "Button", _make_flat_style(Color(0.32, 0.34, 0.39, 0.96), Color(0.68, 0.71, 0.77, 0.92), 4, 0, false))
 	t.set_stylebox("hover", "Button", _make_flat_style(Color(0.41, 0.43, 0.49, 0.98), Color(0.95, 0.84, 0.46, 0.98), 4, 0, false))
 	t.set_stylebox("pressed", "Button", _make_flat_style(Color(0.24, 0.26, 0.30, 0.98), Color(1.0, 0.86, 0.35, 1.0), 4, 0, false))
@@ -3278,6 +3929,7 @@ func _play_intro_to_game_transition() -> void:
 	_last_any_narrator_msec = Time.get_ticks_msec()
 	_last_interact_msec = Time.get_ticks_msec()
 	_update_ui()
+	_save_game()
 
 
 func _update_ui() -> void:

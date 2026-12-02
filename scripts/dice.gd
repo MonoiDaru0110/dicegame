@@ -333,22 +333,22 @@ func _physics_process(delta: float) -> void:
 	recorded_impacts.append(impact)
 	_prev_vel = linear_velocity
 
-	# 静止判定：実際の位置・回転変化量と速度がいずれもごくわずかな状態が一定時間続いたら終了
+	# 静止判定：外力を加えず、位置・回転の変化量と速度が完全に静止した状態が一定時間続いたら終了
 	var pos_delta := cur_xform.origin.distance_to(_prev_transform.origin)
 	var rot_delta := cur_xform.basis.get_rotation_quaternion().angle_to(_prev_transform.basis.get_rotation_quaternion())
 	var lin_speed := linear_velocity.length()
 	var ang_speed := angular_velocity.length()
 	_prev_transform = cur_xform
 
-	var is_almost_still := (
-		pos_delta < 0.0015
-		and rot_delta < 0.003
-		and lin_speed < 0.02
-		and ang_speed < 0.03
+	var is_completely_still := (
+		pos_delta < 0.0005
+		and rot_delta < 0.001
+		and lin_speed < 0.01
+		and ang_speed < 0.015
 	)
-	if (is_almost_still and roll_elapsed > 0.5) or roll_elapsed > 7.0:
+	if (is_completely_still and roll_elapsed > 0.5) or roll_elapsed > 15.0:
 		settled_timer += delta
-		if settled_timer >= 0.35 or roll_elapsed > 7.0:
+		if settled_timer >= 0.45 or roll_elapsed > 15.0:
 			is_settled = true
 			is_recording = false
 	else:
