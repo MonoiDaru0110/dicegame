@@ -20,7 +20,7 @@ const NARRATOR_ZOROME_OTHER_POOL: Array = [
 const NARRATOR_NEAR_MISS_POOL: Array = [
 	{"key": "NARRATOR_NEAR_MISS_4_PROB", "min_dice": 4},
 	{"key": "NARRATOR_NEAR_MISS_4_LUCK", "min_dice": 4},
-	{"key": "NARRATOR_NEAR_MISS_3_CLOSE", "min_dice": 3},
+	{"key": "NARRATOR_NEAR_MISS_3_CLOSE", "min_dice": 4},
 ]
 
 const NARRATOR_IDLE_POOL: Array = [

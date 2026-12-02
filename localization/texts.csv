@@ -13,7 +13,7 @@ CALC_COUNT_BONUS,個数ボーナス
 CALC_ZOROME,ゾロ目！({count})
 CALC_MATCH,一致ボーナス({count})
 CALC_ALL_DIFF,すべて異なる
-SHOP_FAV,6の出る確率 +6% (Lv.{lvl})
+SHOP_FAV,6の出る確率 +5% (Lv.{lvl})
 SHOP_SPEED,ロール速度 x1.1 (Lv.{lvl})
 SHOP_MATCH,一致ボーナス倍率 +0.5 (Lv.{lvl})
 SHOP_VALUE_MAX,ダイス価値 $ {cur} (Lv.{lvl})
@@ -42,7 +42,7 @@ CLEAR_MONOLOGUE,"あなたは6つのダイスの目を揃えました。
 ただ、6つの目が揃ったサイコロがここにあります。
 
 それが、あなたの成し遂げたことです。"
-NARRATOR_NO_UPGRADE,…これでは、現実でダイスを振っているのと何ら変わりませんよ。
+NARRATOR_NO_UPGRADE,…これでは、現実でダイスを振っているのと何ら変わりませんね。
 NARRATOR_ZOROME_6_0,"やはり6は素晴らしいですね。最小の完全数であり、3番目の三角数であり…
 そして、ダイスの目の中で最も大きい。"
 NARRATOR_ZOROME_6_1,良い調子です。着実にゴールに近づいています。

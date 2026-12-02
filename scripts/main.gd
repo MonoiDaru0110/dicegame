@@ -935,8 +935,12 @@ func _roll_all_dice() -> void:
 		for i in range(dice_list.size()):
 			planned_faces.append(_sample_face_weighted())
 
-	# イントロ区間はぞろ目が揃わないように保証
-	if is_intro_mode and planned_faces.size() >= 2:
+	# イントロ区間：規定回数まではぞろ目を避け、最後のロールで必ず6のぞろ目を出す
+	var is_intro_final_roll := is_intro_mode and (roll_count >= INTRO_ROLL_LIMIT)
+	if is_intro_final_roll:
+		for i in range(planned_faces.size()):
+			planned_faces[i] = TARGET_FACE
+	elif is_intro_mode and planned_faces.size() >= 2:
 		var all_same := true
 		for i in range(1, planned_faces.size()):
 			if planned_faces[i] != planned_faces[0]:
@@ -953,34 +957,51 @@ func _roll_all_dice() -> void:
 	Engine.max_physics_steps_per_frame = 400
 	Engine.time_scale = float(PRESIM_MULT)
 
-	for i in range(sim_dice_list.size()):
-		var sd := sim_dice_list[i]
-		var base_pos := _get_grid_spawn_pos(i, dice_count, randf_range(4.0, 5.0))
-		base_pos.x += randf_range(-0.35, 0.35)
-		base_pos.z += randf_range(-0.35, 0.35)
+	var max_attempts := 4 if is_intro_final_roll else 1
+	for attempt in range(max_attempts):
+		for i in range(sim_dice_list.size()):
+			var sd := sim_dice_list[i]
+			var spawn_h := randf_range(6.0, 6.8) if is_intro_final_roll else randf_range(4.0, 5.0)
+			var base_pos := _get_grid_spawn_pos(i, dice_count, spawn_h)
+			base_pos.x += randf_range(-0.35, 0.35)
+			base_pos.z += randf_range(-0.35, 0.35)
 
-		var throw_vel := Vector3(
-			randf_range(-2.2, 2.2) * throw_power,
-			randf_range(4.2, 5.6),
-			randf_range(-2.2, 2.2) * throw_power
-		)
-		var ang_vel := Vector3(
-			randf_range(-16.0, 16.0) * throw_power,
-			randf_range(-16.0, 16.0) * throw_power,
-			randf_range(-16.0, 16.0) * throw_power
-		)
-		sd.start_presimulation(base_pos, throw_vel, ang_vel, bounce_value)
+			var xz_range := 3.1 if is_intro_final_roll else 2.2
+			var y_min := 5.8 if is_intro_final_roll else 4.2
+			var y_max := 7.0 if is_intro_final_roll else 5.6
+			var ang_range := 26.0 if is_intro_final_roll else 16.0
+			var sim_bounce := 0.45 if is_intro_final_roll else bounce_value
 
-	var safety_frames := 0
-	while safety_frames < 480:
-		await get_tree().physics_frame
-		safety_frames += 1
-		var all_settled := true
-		for sd in sim_dice_list:
-			if not sd.is_settled:
-				all_settled = false
+			var throw_vel := Vector3(
+				randf_range(-xz_range, xz_range) * throw_power,
+				randf_range(y_min, y_max),
+				randf_range(-xz_range, xz_range) * throw_power
+			)
+			var ang_vel := Vector3(
+				randf_range(-ang_range, ang_range) * throw_power,
+				randf_range(-ang_range, ang_range) * throw_power,
+				randf_range(-ang_range, ang_range) * throw_power
+			)
+			sd.start_presimulation(base_pos, throw_vel, ang_vel, sim_bounce)
+
+		var safety_frames := 0
+		while safety_frames < 480:
+			await get_tree().physics_frame
+			safety_frames += 1
+			var all_settled := true
+			for sd in sim_dice_list:
+				if not sd.is_settled:
+					all_settled = false
+					break
+			if all_settled:
 				break
-		if all_settled:
+
+		if not is_intro_final_roll:
+			break
+		var longest_sim := 0
+		for sd in sim_dice_list:
+			longest_sim = maxi(longest_sim, sd.recorded_transforms.size())
+		if longest_sim >= 190:
 			break
 
 	Engine.physics_ticks_per_second = prev_ticks
@@ -1107,13 +1128,15 @@ func _on_all_dice_settled() -> void:
 		sum += face
 		face_counts[face] += 1
 
-	# イントロ区間：金を入手せず、規定回数ロール後に左右UIフェードイン＋左移動へ遷移
-	if is_intro_mode:
-		if roll_count >= INTRO_ROLL_LIMIT:
-			await _play_intro_to_game_transition()
+	# イントロ区間：規定回数未満は金を入手せず次のロールへ
+	if is_intro_mode and roll_count < INTRO_ROLL_LIMIT:
 		is_calculating_score = false
 		_update_ui()
 		return
+
+	var was_intro_final := is_intro_mode and (roll_count >= INTRO_ROLL_LIMIT)
+	if was_intro_final:
+		await _hide_narrator_line()
 
 	# ぞろ目・役判定（6以外でもぞろ目演出を行い、ゲームクリアのみ「6」の6個ぞろ目）
 	var is_zorome := results.size() >= 2
@@ -1224,13 +1247,15 @@ func _on_all_dice_settled() -> void:
 			_show_game_clear_modal()
 		else:
 			pending_dice_add = true
-			if first == TARGET_FACE:
+			if was_intro_final:
+				await _play_intro_to_game_transition()
+			elif first == TARGET_FACE:
 				_trigger_narrator_zorome_6()
 			else:
 				_trigger_narrator_zorome_other()
 	else:
 		var near_miss_played := false
-		if dice_count >= 3 and max_match == dice_count - 1:
+		if dice_count >= 4 and max_match == dice_count - 1:
 			near_miss_played = _trigger_narrator_near_miss()
 		if not near_miss_played and (lv_fav_up + lv_speed_up + lv_match_bonus_up + lv_dice_value_up) == 0 and roll_count >= 100:
 			_try_play_narrator_keyed("roll_no_buy_100", [
@@ -2432,16 +2457,18 @@ func _show_game_clear_modal() -> void:
 	_modal_clear.visible = true
 
 
+const FAV_PROB_STEP := 0.05
+
 ## --- ショップ強化ロジック ---
 func _recalc_face_weights() -> void:
-	var p_fav := minf(1.0, (1.0 / 6.0) + float(lv_fav_up) * 0.06)
+	var p_fav := minf(1.0, (1.0 / 6.0) + float(lv_fav_up) * FAV_PROB_STEP)
 	var p_other := (1.0 - p_fav) / 5.0
 	for f in range(1, 7):
 		face_weights[f] = (p_fav if f == TARGET_FACE else p_other) * 600.0
 
 
 func _is_fav_prob_max() -> bool:
-	return (1.0 / 6.0) + float(lv_fav_up) * 0.06 >= 1.0 - 0.0001
+	return (1.0 / 6.0) + float(lv_fav_up) * FAV_PROB_STEP >= 1.0 - 0.0001
 
 
 func _get_dice_value() -> float:
@@ -3005,6 +3032,11 @@ func _trigger_narrator_zorome_other() -> void:
 func _trigger_narrator_near_miss() -> bool:
 	if is_intro_mode or is_transitioning_intro or _is_narrator_busy:
 		return false
+	if roll_count < 50:
+		return false
+	var dice_key := "near_miss_dice_%d" % dice_count
+	if _played_narrator_keys.has(dice_key):
+		return false
 	const NEAR_MISS_COOLDOWN_MSEC := 300_000
 	if _near_miss_last_played_msec >= 0 and (Time.get_ticks_msec() - _near_miss_last_played_msec) < NEAR_MISS_COOLDOWN_MSEC:
 		return false
@@ -3018,6 +3050,7 @@ func _trigger_narrator_near_miss() -> bool:
 
 	var chosen: Dictionary = candidates[randi() % candidates.size()]
 	if _try_play_narrator_keyed(chosen["key"], GameTexts.lines(chosen["key"])):
+		_played_narrator_keys[dice_key] = true
 		_near_miss_last_played_msec = Time.get_ticks_msec()
 		return true
 	return false
@@ -3047,13 +3080,13 @@ func _on_shop_purchased_narrator(bought_kind: String) -> void:
 		if _try_play_narrator_keyed("NARRATOR_SHOP_SPEED_3PLUS", GameTexts.lines("NARRATOR_SHOP_SPEED_3PLUS")):
 			return
 
+	if lv_fav_up == 0 and lv_speed_up >= 2 and lv_match_bonus_up >= 2:
+		if _try_play_narrator_keyed("NARRATOR_SHOP_NO_FAV_2PLUS", GameTexts.lines("NARRATOR_SHOP_NO_FAV_2PLUS")):
+			return
+
 	if bought_kind == "match" and lv_match_bonus_up >= 2:
 		if _try_play_narrator_keyed("NARRATOR_SHOP_MATCH_BONUS", GameTexts.lines("NARRATOR_SHOP_MATCH_BONUS")):
 			return
-
-	var other_buys := lv_speed_up + lv_match_bonus_up + lv_dice_value_up
-	if lv_fav_up == 0 and other_buys >= 2:
-		_try_play_narrator_keyed("NARRATOR_SHOP_NO_FAV_2PLUS", GameTexts.lines("NARRATOR_SHOP_NO_FAV_2PLUS"))
 
 
 func _try_play_narrator_keyed(key: String, lines: Array) -> bool:
